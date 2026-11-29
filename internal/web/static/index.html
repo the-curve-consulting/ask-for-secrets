@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Provide a secret</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="brand.css">
+</head>
+<body>
+<header>
+  <a href="./"><img class="logo-light" src="logo.svg" alt="Home" height="28"><img class="logo-dark" src="logo-dark.svg" alt="Home" height="28"></a>
+  <span class="product">Secrets</span>
+</header>
+
+<main id="ask">
+  <h1>Provide a <em>secret</em></h1>
+  <p id="warn" class="err">Only fill this in if you started this request yourself, a moment ago. Anyone can create a link to this page, so a link that someone else sent you is not safe to answer.</p>
+  <p id="intro" class="lede"></p>
+  <p id="note" class="note" hidden></p>
+  <form id="form" class="card" hidden autocomplete="off">
+    <div id="fields"></div>
+    <button id="send" type="submit">Encrypt and send</button>
+  </form>
+  <div id="result" class="card" hidden>
+    <p id="result-title" class="ok"></p>
+    <div id="confirm" hidden>
+      <p class="muted">Confirmation code</p>
+      <p id="code" class="code"></p>
+      <p id="confirm-help" class="muted">Nothing is stored yet. Type this code into your chat with Claude to finish. The code is not a secret; it proves the value came from you.</p>
+    </div>
+    <button id="close" type="button" hidden>Close this tab</button>
+    <p id="close-help" class="muted" hidden>Your browser did not allow this page to close itself. You can close the tab now.</p>
+  </div>
+  <p id="error" class="err" hidden></p>
+  <p class="muted fine">
+    Encrypted in this browser to a one-off key held only by the requesting process.
+    The server passes on encrypted data and never receives the key, the field names or the values in readable form.
+  </p>
+</main>
+
+<main id="home" hidden>
+  <h1>Give Claude a secret, <em>not in the chat</em></h1>
+  <p class="lede">
+    This site belongs to <strong>ask-for-secrets</strong>, a Claude Code skill. When Claude needs an API key,
+    a token or a password, it gives you a link to a form here instead of asking you to paste the value.
+    What you type is encrypted in your browser and goes straight to the machine that asked.
+    It never appears in the conversation.
+  </p>
+
+  <section class="card">
+    <h2>Were you sent a link?</h2>
+    <p>
+      A request link ends in a short code after a <code>#</code>. You are seeing this page because that part
+      is missing, so the link was cut short. Ask for a new one.
+    </p>
+    <p class="muted">Only fill in a request that you started yourself, a moment ago.</p>
+  </section>
+
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li>
+      <strong>Claude asks.</strong>
+      It runs <code>asksecret request</code>, which makes a key pair that exists only in the memory of a
+      helper process on that machine, and shows you a link.
+    </li>
+    <li>
+      <strong>You type the value.</strong>
+      Your browser encrypts it to that one-off key before anything is sent, and shows a confirmation code.
+    </li>
+    <li>
+      <strong>The helper stores it.</strong>
+      It decrypts the value and holds it in memory until you give Claude the confirmation code, which proves
+      the value came from you. Then it writes it to a file that only you can read.
+      From then on Claude uses the secret by name, and its value is redacted from command output.
+    </li>
+  </ol>
+
+  <h2>What this server can see</h2>
+  <ul class="facts">
+    <li>Encrypted data only: the description of each request and the answer to it, both unreadable without a key it never receives.</li>
+    <li>The key is in the part of the link after <code>#</code>, which browsers do not send to any server.</li>
+    <li>The relay software keeps that data in memory for at most 30 minutes, deletes it when it is collected, writes nothing to disk and keeps no access log. Whoever runs this server could put a proxy in front of it that does log addresses and paths.</li>
+    <li>Before it issues a link, the CLI downloads this page's scripts and warns if they differ from the copy it was built with.</li>
+  </ul>
+
+  <h2>Install the skill</h2>
+  <p>In <a href="https://claude.com/claude-code">Claude Code</a>, run:</p>
+  <pre><code>/plugin install ask-for-secrets --marketplace the-curve-consulting/ask-for-secrets</code></pre>
+  <p class="muted">The source, and how to build it yourself, is at <a href="https://github.com/the-curve-consulting/ask-for-secrets">github.com/the-curve-consulting/ask-for-secrets</a>. Start a new Claude Code session afterwards.</p>
+
+  <div id="relay" hidden>
+    <h3>Use this relay</h3>
+    <p>At your own desktop the skill needs no server: the form is served from your machine. To make links that also open from another device, for example when Claude runs over SSH, point the CLI at a relay. Only use a relay whose operator you trust to serve this page unaltered. To use this one:</p>
+    <pre><code id="relay-cmd"></code></pre>
+  </div>
+
+  <h3>Use it</h3>
+  <p>Nothing to remember. When a task needs a credential, Claude uses the skill by itself. You can also say so:</p>
+  <pre><code>Ask me for the Stripe secret key and put it in .env</code></pre>
+  <p class="muted">The form needs a current browser: Chrome 133, Firefox 130 or Safari 17, or newer.</p>
+</main>
+
+<footer>
+  <span id="operator"></span>
+  <span>End-to-end encrypted. The server relays ciphertext only.</span>
+</footer>
+<script src="hpke.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

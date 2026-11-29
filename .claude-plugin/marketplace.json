@@ -1,0 +1,14 @@
+{
+  "name": "ask-for-secrets",
+  "description": "ask-for-secrets: collect credentials from the user without them entering the conversation.",
+  "owner": {
+    "name": "The Curve"
+  },
+  "plugins": [
+    {
+      "name": "ask-for-secrets",
+      "source": "./",
+      "description": "Get API keys, tokens and passwords from the user through an end-to-end encrypted form, so the value never enters the conversation."
+    }
+  ]
+}

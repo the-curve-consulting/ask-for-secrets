@@ -1,0 +1,24 @@
+{
+  "name": "ask-for-secrets",
+  "displayName": "Ask for secrets",
+  "description": "Get API keys, tokens and passwords from the user through an end-to-end encrypted form, so the value never enters the conversation.",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "keywords": [
+    "secrets",
+    "credentials",
+    "security"
+  ],
+  "author": {
+    "name": "The Curve",
+    "url": "https://thecurve.io"
+  },
+  "repository": "https://github.com/the-curve-consulting/ask-for-secrets",
+  "network": {
+    "hosts": [
+      "github.com",
+      "release-assets.githubusercontent.com",
+      "objects.githubusercontent.com"
+    ]
+  }
+}

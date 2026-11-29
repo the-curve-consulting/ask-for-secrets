@@ -1,0 +1,50 @@
+# Run by hand to cut a release of the version in the VERSION file.
+#
+# It builds the CLI and the relay for every platform, records the CLI checksums
+# in SHA256SUMS, commits that, tags the commit and publishes the binaries.
+# The plugin at that tag therefore names the exact bytes of its own binaries:
+# the bin/asksecret wrapper refuses anything else. The CLI and the relay of one
+# release carry the same page, so they work together.
+name: release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  packages: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check the version is new and consistent
+        run: |
+          v=$(cat VERSION)
+          grep -q "\"version\": \"$v\"" .claude-plugin/plugin.json || { echo "plugin.json does not say version $v"; exit 1; }
+          if git ls-remote --exit-code --tags origin "v$v" >/dev/null; then echo "v$v is already released; raise VERSION"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - run: make test
+      - run: make checksums
+      - name: Commit checksums and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add SHA256SUMS
+          git commit -m "Release v$VERSION" || echo "checksums unchanged"
+          git tag "v$VERSION"
+          git push origin HEAD "v$VERSION"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" dist/* --title "v$VERSION" --generate-notes
+      - name: Publish relay image
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-relay"
+          echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build --build-arg VERSION="v$VERSION" -t "$image:v$VERSION" -t "$image:latest" .
+          docker push --all-tags "$image"
