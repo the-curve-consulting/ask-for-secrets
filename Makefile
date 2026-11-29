@@ -37,7 +37,7 @@ dist:
 	done
 	cd dist && sha256sum asksecret-* > SHA256SUMS
 
-# Records the checksums that the plugin's bin/asksecret wrapper insists on.
+# Records the checksums that the plugin's scripts/asksecret launcher insists on.
 # The release workflow runs this and commits the result before it tags.
 checksums: dist
 	grep -v relay dist/SHA256SUMS > SHA256SUMS

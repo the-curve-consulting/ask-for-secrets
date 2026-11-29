@@ -9,6 +9,16 @@ description: Get a secret from the user (API key, token, password, private key, 
 
 Your job is to keep it that way: you handle the secret by name and by file path, never by value.
 
+## Running it
+
+The commands below are written as `asksecret`. Check once with `command -v asksecret`. If it prints nothing, the CLI is not on the PATH: use the launcher that ships with this skill in its place, in every command:
+
+```
+${CLAUDE_SKILL_DIR}/../../scripts/asksecret
+```
+
+The launcher downloads the binary for this platform on first use and refuses it unless it matches the checksum recorded in the plugin.
+
 ## Flow
 
 1. **Request.** Returns immediately with a URL.
@@ -82,7 +92,7 @@ The relay address comes from `--relay`, `$ASKSECRET_RELAY`, or the saved setting
 
 ## If something goes wrong
 
-- `asksecret: command not found`: the CLI is not installed. Tell the user to install the ask-for-secrets plugin, or to run `make install` in a checkout of its repository.
+- `asksecret: command not found`: use the launcher described under "Running it". If that is missing too, tell the user to install the ask-for-secrets plugin, or to run `make install` in a checkout of its repository.
 - `the downloaded binary does not match the recorded checksum`: the launcher refused a download. This is a safety stop. Do not work around it; tell the user.
 - `warning: the relay's page differs from the one this asksecret version was built with`: the CLI and the relay are probably on different versions. The request still works in most cases. Pass the warning on to the user along with the link, and if their form shows an error, tell them asksecret or the relay needs updating.
 - The user says the page shows an error or says the link was already used: cancel the request and start a new one. Never confirm a value the user did not submit.

@@ -14,7 +14,7 @@ As a Claude Code plugin (no Go needed):
 
 On Claude Code older than 2.1.275, add the marketplace first: `/plugin marketplace add the-curve-consulting/ask-for-secrets`, then `/plugin install ask-for-secrets@ask-for-secrets`.
 
-The plugin carries the skill and a small `asksecret` launcher. The first time it runs, the launcher downloads the binary for your platform (Linux, macOS or Windows; x86-64 or ARM64) from this project's release of the same version, and refuses it unless its SHA-256 matches the one recorded in the plugin's `SHA256SUMS` file. It needs `curl`.
+The plugin carries the skill and a small launcher, `scripts/asksecret`, which the skill uses when `asksecret` is not already on your PATH. The first time it runs, the launcher downloads the binary for your platform (Linux, macOS or Windows; x86-64 or ARM64) from this project's release of the same version, and refuses it unless its SHA-256 matches the one recorded in the plugin's `SHA256SUMS` file. It needs `curl`.
 
 From source:
 

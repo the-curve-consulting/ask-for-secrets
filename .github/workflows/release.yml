@@ -3,7 +3,7 @@
 # It builds the CLI and the relay for every platform, records the CLI checksums
 # in SHA256SUMS, commits that, tags the commit and publishes the binaries.
 # The plugin at that tag therefore names the exact bytes of its own binaries:
-# the bin/asksecret wrapper refuses anything else. The CLI and the relay of one
+# the scripts/asksecret launcher refuses anything else. The CLI and the relay of one
 # release carry the same page, so they work together.
 name: release
 on:
