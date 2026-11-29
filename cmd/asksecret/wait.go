@@ -26,6 +26,9 @@ func cmdWait(args []string) error {
 		if err != nil {
 			return err
 		}
+		if st.Kind == "share" {
+			return waitShare(st, deadline)
+		}
 		switch st.State {
 		case "confirm":
 			fmt.Println("status: received, NOT stored yet")
@@ -114,6 +117,9 @@ func cmdCancel(args []string) error {
 	st, err := readStatus(args[0])
 	if err != nil {
 		return err
+	}
+	if st.Kind == "share" {
+		return cancelShare(st)
 	}
 	// The helper watches for this file; no signal is sent, so a stale or
 	// forged pid in the status file cannot make this command hit another process.

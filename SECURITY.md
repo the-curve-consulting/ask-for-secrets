@@ -18,4 +18,5 @@ The threat table in the [README](README.md#what-is-and-is-not-protected) is the 
 - **The AI agent runs as you.** Nothing technically stops a process with your permissions from reading a stored file. The tool never prints values and the skill instructs the agent not to; that is policy, not enforcement.
 - **Redaction is exact-match.** Encoded or transformed copies of a value (base64, URL encoding, a substring) are not caught, and values under six characters are not redacted at all.
 - **Anyone can create a link on an open relay.** The form warns about this; only answer a request you started.
+- **A share link is a bearer link.** `asksecret share` protects the value from the relay and from the transcript once it has been opened, not from someone who gets the link first. Opening is one-time and visible to the sender, which makes interception detectable, not impossible.
 - **No independent audit.** The design was reviewed adversarially before release, but not by an outside party. The HPKE sender in `internal/web/static/hpke.js` is hand-written on WebCrypto and tested for interoperability against Go's `crypto/hpke`.

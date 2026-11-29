@@ -1,6 +1,6 @@
 ---
 name: ask-for-secrets
-description: Get a secret from the user (API key, token, password, private key, connection string, any credential) without it ever entering the conversation. Use whenever a task needs a secret value you do not have, when the user offers to give you a credential, or before asking the user to paste one into chat. Runs the `asksecret` CLI, which gives the user a link to a form, receives the value end-to-end encrypted, stores it in a file, and lets you run commands with it injected and redacted.
+description: Get a secret from the user (API key, token, password, private key, connection string, any credential) without it ever entering the conversation. Use whenever a task needs a secret value you do not have, when the user offers to give you a credential, or before asking the user to paste one into chat. Runs the `asksecret` CLI, which gives the user a link to a form, receives the value end-to-end encrypted, stores it in a file, and lets you run commands with it injected and redacted. Also use to hand a secret to a person without it entering the conversation, for example the first password of an account you created: `asksecret generate` makes a password you never see and `asksecret share` gives a link that opens once.
 ---
 
 # Ask for secrets
@@ -69,10 +69,47 @@ The launcher downloads the binary for this platform on first use and refuses it 
 
 `asksecret list [--env-file PATH | --dir DIR]` shows which names are stored, without values. `asksecret cancel REQUEST_ID` abandons a request. `asksecret set --env-file PATH NAME=VALUE` sets a line that is not a secret (a port, a URL, a flag) in a dotenv file.
 
+## Giving a secret to a person
+
+Use this when a value has to reach a human: the first password of an account you created, a recovery code, a key for a colleague of the user. You still never see the value.
+
+1. **Have the value stored without seeing it.** For a new password:
+
+   ```bash
+   asksecret generate NEW_USER_PASSWORD
+   ```
+
+   It stores a random 24-character password under that name (`--env-file` and `--dir` work as for a request; `--length N`, `--symbols` if the system demands punctuation). Then set it where it belongs through `asksecret exec`, with `$NAME` in single quotes, and never as a bare argument of your own command line. A value the user gave you through a request can be shared in the same way.
+
+2. **Share it.**
+
+   ```bash
+   asksecret share --note "Password for the staging admin account; you will be asked to change it" --forget NEW_USER_PASSWORD:"Initial password"
+   ```
+
+   - It prints a `url:` line. The link opens **once**: the page shows the value after the recipient presses a button, and the stored copy is erased in the same step.
+   - `--expires 24h` is how long the link waits (the default; up to `168h` through a relay). At the user's own machine with no relay, the link is served from this machine, opens only here and lasts 10 minutes by default (up to `1h`).
+   - If the recipient is not at this machine (someone else, or the user on another device) the link must go through a relay: add `--away`. `status: needs a relay` (exit 4) is handled as in step 1 of the flow above: ask the user which relay, never pick one.
+   - `--forget` removes the local copy once the link exists. Use it unless you still need the value afterwards.
+   - `--note` is shown to the recipient and is the only thing that tells them what this is and who it is from, so always give one. Nothing sensitive goes in it.
+   - The link is never opened in a browser for the user, even at their own machine: they open it from your reply.
+
+3. **Give the link to the user**, exactly as printed, and say what it is, that it opens once, and when it expires. If it is for a third person, the user passes it on; tell them to send it over a channel only that person reads.
+
+4. **Check that it arrived**, when it matters: `asksecret wait SHARE_ID` exits 0 once the link has been opened (and prints when), 3 while it is still unopened, 1 if it expired or was withdrawn. `asksecret cancel SHARE_ID` withdraws a link that has not been opened; if it reports `status: opened` instead, it was too late. `status: unknown` means the relay lost its record: ask the recipient whether they got it.
+
+Rules for sharing:
+
+- **Never open a share link yourself**, with a browser, `curl` or anything else, and never fetch it "to check that it works". Opening it uses it up and puts the value in front of you.
+- Until it is opened, the link is as sensitive as the value. Put it in your reply to the user and nowhere else: not in a commit, a file, a ticket or a message you send on your own.
+- If the recipient finds the link already opened and it was not them, the value has been seen by someone else. Replace it: generate a new one, set it, share again.
+- Share only values that are meant for that person, and say in your reply which names you shared. Do not share a secret the user gave you with anyone but the user unless they ask you to.
+- Where the system allows it, make an initial password one that must be changed at first sign-in.
+
 ## Rules
 
 - Never read a file that holds a secret: no Read tool, `cat`, `head`, `grep`, `sed -n`, `source` followed by `echo`, or opening it in an editor. Do not use the Edit or Write tools on it either: they show you the file. To change a line that is not a secret in a dotenv file, use `asksecret set --env-file PATH NAME=VALUE`; to replace a secret, start a new `asksecret request`.
-- A link that has been answered, cancelled or has expired is finished. Never tell the user to open it again; start a new request.
+- A link that has been answered, opened, cancelled or has expired is finished. Never tell the user to open it again; start a new request or share.
 - Never run something whose purpose is to reveal the value: `echo $NAME`, `printenv`, `env`, `set -x`, verbose or debug flags that dump headers or config.
 - If `asksecret exec` says a value is too short to be redacted (under 6 characters), nothing protects it: only run commands that cannot print it. For `--env-file` the note lists every short entry, including ordinary settings.
 - Redaction is a safety net, not permission. It catches the exact value (six characters or longer) and whole lines of a multi-line value. Encoded or transformed copies (base64, URL-encoded, JSON-escaped, a substring) pass through.

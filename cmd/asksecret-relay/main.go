@@ -24,6 +24,7 @@ func main() {
 	maxSessions := flag.Int("max-sessions", 10000, "concurrent sessions")
 	maxPerIP := flag.Int("max-per-ip", 20, "concurrent sessions per client IP (per /64 for IPv6)")
 	maxMB := flag.Int("max-memory-mb", 32, "total size of stored ciphertext, in MiB")
+	maxShare := flag.Duration("max-share-ttl", relay.MaxShareTTL, "longest a one-time share may wait to be opened (at most 168h)")
 	brandDir := flag.String("brand", os.Getenv("BRAND_DIR"), "directory with your own brand.css, logo.svg, logo-dark.svg, favicon.svg (any subset)")
 	flag.Parse()
 
@@ -44,7 +45,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           relay.New(relay.Options{MaxSessions: *maxSessions, MaxPerIP: *maxPerIP, PerIPPerMinute: *perIP, TrustProxy: *trustProxy, Brand: brand, MaxBytes: *maxMB << 20}),
+		Handler:           relay.New(relay.Options{MaxSessions: *maxSessions, MaxPerIP: *maxPerIP, PerIPPerMinute: *perIP, TrustProxy: *trustProxy, Brand: brand, MaxBytes: *maxMB << 20, MaxShareTTL: *maxShare}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       90 * time.Second,

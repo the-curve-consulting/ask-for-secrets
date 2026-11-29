@@ -24,14 +24,17 @@ import (
 )
 
 const (
-	MaxBody     = 64 << 10
-	MaxMeta     = 8 << 10
-	MaxTTL      = 30 * time.Minute
+	MaxBody = 64 << 10
+	MaxMeta = 8 << 10
+	MaxTTL  = 30 * time.Minute
+	// MaxShareTTL is how long a one-time share may wait to be opened.
+	MaxShareTTL = 7 * 24 * time.Hour
 	longPoll    = 25 * time.Second
 	maxWaiters  = 8 // held-open status calls per session; real use is one per open tab
 	stateWait   = "waiting"
 	stateSubmit = "submitted"
 	stateDone   = "delivered"
+	stateOpened = "opened"
 )
 
 var idRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
@@ -51,6 +54,8 @@ type Options struct {
 	Brand map[string][]byte
 	// MaxBytes caps the total size of stored descriptions and answers (0 = 32 MiB).
 	MaxBytes int
+	// MaxShareTTL is the longest a one-time share may wait (0 or more than MaxShareTTL = MaxShareTTL).
+	MaxShareTTL time.Duration
 }
 
 type session struct {
@@ -63,6 +68,7 @@ type session struct {
 	ready    chan struct{} // closed on submit
 	changed  chan struct{} // closed and replaced on every state change
 	waiters  int
+	share    bool // a one-time share: meta is the sealed secret, handed out once
 }
 
 type Server struct {
@@ -72,8 +78,13 @@ type Server struct {
 	hits map[string]int
 	open map[string]int
 	used int // bytes of meta and body currently held
-	win  time.Time
-	mux  *http.ServeMux
+	// Shares are counted on their own as well, and leave a tombstone when opened.
+	shares     int
+	shareBytes int
+	tombs      map[string]tomb
+	tombOrder  []string
+	win        time.Time
+	mux        *http.ServeMux
 }
 
 func New(opt Options) *Server {
@@ -83,7 +94,7 @@ func New(opt Options) *Server {
 	if opt.MaxBytes == 0 {
 		opt.MaxBytes = 32 << 20
 	}
-	s := &Server{opt: opt, sess: map[string]*session{}, hits: map[string]int{}, open: map[string]int{}, win: time.Now(), mux: http.NewServeMux()}
+	s := &Server{opt: opt, sess: map[string]*session{}, hits: map[string]int{}, open: map[string]int{}, tombs: map[string]tomb{}, win: time.Now(), mux: http.NewServeMux()}
 	s.mux.HandleFunc("POST /api/s", s.create)
 	s.mux.HandleFunc("POST /api/s/{id}/submit", s.submit)
 	s.mux.HandleFunc("GET /api/s/{id}/meta", s.meta)
@@ -91,6 +102,10 @@ func New(opt Options) *Server {
 	s.mux.HandleFunc("GET /api/s/{id}/fetch", s.fetch)
 	s.mux.HandleFunc("POST /api/s/{id}/ack", s.ack)
 	s.mux.HandleFunc("DELETE /api/s/{id}", s.cancel)
+	s.mux.HandleFunc("POST /api/d", s.shareCreate)
+	s.mux.HandleFunc("GET /api/d/{id}", s.shareStatus)
+	s.mux.HandleFunc("POST /api/d/{id}/open", s.shareOpen)
+	s.mux.HandleFunc("DELETE /api/d/{id}", s.shareCancel)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
 	s.mux.HandleFunc("GET /", s.static)
 	go s.janitor()
@@ -140,6 +155,14 @@ func (s *Server) janitor() {
 				s.drop(id, x)
 			}
 		}
+		for len(s.tombOrder) > 0 {
+			id := s.tombOrder[0]
+			if t, ok := s.tombs[id]; ok && now.Before(t.expires) {
+				break
+			}
+			delete(s.tombs, id)
+			s.tombOrder = s.tombOrder[1:]
+		}
 		s.mu.Unlock()
 	}
 }
@@ -158,6 +181,12 @@ func (s *Server) drop(id string, x *session) {
 	s.used -= len(x.meta) + len(x.body)
 	wipe(x.body)
 	x.body = nil
+	if x.share {
+		s.shares--
+		s.shareBytes -= len(x.meta)
+		wipe(x.meta)
+		x.meta = nil
+	}
 	delete(s.sess, id)
 	if s.open[x.ip]--; s.open[x.ip] <= 0 {
 		delete(s.open, x.ip)
@@ -214,9 +243,19 @@ func (s *Server) limited(r *http.Request) bool {
 	return s.hits[ip] > s.opt.PerIPPerMinute
 }
 
+// get returns a live request session. Shares are invisible here, so the
+// request endpoints can never hand out a share's contents.
 func (s *Server) get(r *http.Request) *session {
 	x := s.sess[r.PathValue("id")]
-	if x == nil || time.Now().After(x.expires) {
+	if x == nil || x.share || time.Now().After(x.expires) {
+		return nil
+	}
+	return x
+}
+
+func (s *Server) getShare(r *http.Request) *session {
+	x := s.sess[r.PathValue("id")]
+	if x == nil || !x.share || time.Now().After(x.expires) {
 		return nil
 	}
 	return x
@@ -443,6 +482,156 @@ func (s *Server) cancel(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	x := s.get(r)
 	if x == nil || !s.authed(r, x) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	s.drop(r.PathValue("id"), x)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A share is the other direction: the CLI leaves one sealed message, and the
+// first browser to ask for it gets it. The relay erases it in the same step
+// and keeps only the fact and time of the opening (a tombstone), so a second
+// visitor is told it has gone and the sender can see it was read. Shares may
+// take at most half of the session slots and half of the byte budget, so
+// long-lived shares cannot crowd out requests.
+
+type tomb struct {
+	opened  time.Time
+	expires time.Time
+}
+
+func (s *Server) shareTTL() time.Duration {
+	if s.opt.MaxShareTTL > 0 && s.opt.MaxShareTTL < MaxShareTTL {
+		return s.opt.MaxShareTTL
+	}
+	return MaxShareTTL
+}
+
+// entomb must be called with s.mu held. The oldest tombstones make way when
+// there are too many, so opening shares cannot grow memory without bound.
+func (s *Server) entomb(id string, t tomb) {
+	for len(s.tombs) >= 5*s.opt.MaxSessions && len(s.tombOrder) > 0 {
+		delete(s.tombs, s.tombOrder[0])
+		s.tombOrder = s.tombOrder[1:]
+	}
+	s.tombs[id] = t
+	s.tombOrder = append(s.tombOrder, id)
+}
+
+func (s *Server) shareCreate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID   string `json:"id"`
+		Auth string `json:"auth"` // base64url(sha256(owner token))
+		TTL  int    `json:"ttl"`  // seconds
+		Blob string `json:"blob"` // base64url(sealed secret)
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2*MaxBody)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	auth, err := base64.RawURLEncoding.DecodeString(req.Auth)
+	ttl := time.Duration(req.TTL) * time.Second
+	blob, berr := base64.RawURLEncoding.DecodeString(req.Blob)
+	if err != nil || berr != nil || len(blob) == 0 || len(blob) > MaxBody || len(auth) != 32 || !idRe.MatchString(req.ID) || ttl <= 0 {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if ttl > s.shareTTL() {
+		http.Error(w, "this relay keeps a share for at most "+s.shareTTL().String(), http.StatusUnprocessableEntity)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.limited(r) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+		return
+	}
+	ip := s.clientKey(r)
+	if s.shares >= (s.opt.MaxSessions+1)/2 || len(s.sess) >= s.opt.MaxSessions || s.shareBytes+len(blob) > s.opt.MaxBytes/2 ||
+		s.used+len(blob) > s.opt.MaxBytes || (s.opt.MaxPerIP > 0 && s.open[ip] >= s.opt.MaxPerIP) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	_, dup := s.sess[req.ID]
+	if _, was := s.tombs[req.ID]; dup || was {
+		http.Error(w, "exists", http.StatusConflict)
+		return
+	}
+	x := &session{share: true, meta: blob, ip: ip, expires: time.Now().Add(ttl), state: stateWait, ready: make(chan struct{}), changed: make(chan struct{})}
+	s.open[ip]++
+	s.used += len(blob)
+	s.shares++
+	s.shareBytes += len(blob)
+	copy(x.authHash[:], auth)
+	s.sess[req.ID] = x
+	w.WriteHeader(http.StatusCreated)
+}
+
+// shareStatus says whether a share is still unopened. It changes nothing.
+func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	x := s.getShare(r)
+	t, was := s.tombs[r.PathValue("id")]
+	s.mu.Unlock()
+	out := map[string]any{"state": stateWait}
+	switch {
+	case x != nil:
+	case was && time.Now().Before(t.expires):
+		out["state"], out["opened"] = stateOpened, t.opened.Unix()
+	default:
+		http.Error(w, "unknown or expired share", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
+// shareOpen hands the sealed secret to the first caller and erases it.
+func (s *Server) shareOpen(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.mu.Lock()
+	if s.limited(r) {
+		s.mu.Unlock()
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+		return
+	}
+	x := s.getShare(r)
+	if x == nil {
+		_, was := s.tombs[id]
+		s.mu.Unlock()
+		if was {
+			http.Error(w, "already opened", http.StatusGone)
+			return
+		}
+		http.Error(w, "unknown or expired share", http.StatusNotFound)
+		return
+	}
+	blob := append([]byte(nil), x.meta...)
+	// The record of the opening outlives the link, so a sender who checks late still learns of it.
+	s.entomb(id, tomb{opened: time.Now(), expires: x.expires.Add(MaxShareTTL)})
+	s.drop(id, x)
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Write(blob)
+}
+
+// shareCancel withdraws an unopened share. Only its creator can. Once a share
+// has been opened it answers 409, so the creator is never told that a value
+// somebody has already read was safely withdrawn.
+func (s *Server) shareCancel(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	x := s.getShare(r)
+	if x == nil {
+		if _, was := s.tombs[r.PathValue("id")]; was {
+			http.Error(w, "already opened", http.StatusConflict)
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if !s.authed(r, x) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}

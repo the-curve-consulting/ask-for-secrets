@@ -211,3 +211,36 @@ func unquoteEnv(v string) string {
 	}
 	return v
 }
+
+// RemoveDir deletes stored values by name. A name that is not there is not an error.
+func RemoveDir(dir string, names []string) error {
+	for _, n := range names {
+		if !NameRe.MatchString(n) {
+			return fmt.Errorf("invalid name %q", n)
+		}
+		if err := os.Remove(filepath.Join(dir, n)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// RemoveEnv deletes the assignments of the given names from a dotenv file.
+func RemoveEnv(path string, names []string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	drop := map[string]bool{}
+	for _, n := range names {
+		drop[n] = true
+	}
+	var out []string
+	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if m := envLineRe.FindStringSubmatch(l); m != nil && drop[m[2]] {
+			continue
+		}
+		out = append(out, l)
+	}
+	return writeAtomic(path, []byte(strings.Join(out, "\n")+"\n"))
+}

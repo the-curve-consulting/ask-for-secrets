@@ -34,6 +34,9 @@ type daemonConfig struct {
 	Dir     string        `json:"dir"`
 	TTL     time.Duration `json:"ttl"`
 	Open    bool          `json:"open"`
+	// Share, if set, makes the helper serve a one-time share on this machine
+	// instead of a request. It is the sealed-to-be payload and holds values.
+	Share []byte `json:"share,omitempty"`
 }
 
 func configuredRelay(flagVal string) string {
@@ -113,6 +116,83 @@ func checkRelayURL(raw string) (string, error) {
 	return strings.TrimRight(u.Scheme+"://"+u.Host+u.Path, "/"), nil
 }
 
+// chooseMode settles where the page is served from: this machine, or a relay.
+func chooseMode(mode, relayFlag string, away bool) (string, string, error) {
+	rel := configuredRelay(relayFlag)
+	switch mode {
+	case "local":
+		return "local", "", nil
+	case "relay":
+	case "auto":
+		switch {
+		case rel != "":
+		case graphicalSession() && !away:
+			return "local", "", nil
+		default:
+			// A link to 127.0.0.1 is no use to someone who is not at this
+			// machine, and choosing a relay for them is not ours to do.
+			fmt.Println("status: needs a relay")
+			fmt.Println("reason: the person who will open the link is not at this machine (remote session, SSH or no display), so a link to 127.0.0.1 would not open for them, and no relay is configured")
+			fmt.Println("next: ask the user in chat which relay to use, then save their choice with: asksecret relay set URL")
+			fmt.Println("      and run the command again. If they are in fact at this machine, add --mode local instead.")
+			return "", "", exitError(4)
+		}
+	default:
+		return "", "", errors.New("--mode must be auto, local or relay")
+	}
+	if rel == "" {
+		return "", "", errors.New("relay mode needs --relay, $ASKSECRET_RELAY or ~/.config/ask-for-secrets/relay")
+	}
+	rel, err := checkRelayURL(rel)
+	return "relay", rel, err
+}
+
+// describeSelf is what the page shows as the origin of a request or share.
+func describeSelf() string {
+	host, _ := os.Hostname()
+	cwd, _ := os.Getwd()
+	return fmt.Sprintf("asksecret on %s (%s)", host, filepath.Base(cwd))
+}
+
+// startDaemon runs the detached helper, hands it cfg and returns its first line of output.
+func startDaemon(cfg *daemonConfig) (*helloMsg, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	logf, err := os.OpenFile(filepath.Join(stateDir(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|noFollow, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer logf.Close()
+	child := exec.Command(self, "_daemon")
+	detach(child)
+	child.Stderr = logf
+	stdin, _ := child.StdinPipe()
+	stdout, _ := child.StdoutPipe()
+	if err := child.Start(); err != nil {
+		return nil, err
+	}
+	json.NewEncoder(stdin).Encode(cfg)
+	stdin.Close()
+
+	line, _ := bufio.NewReader(stdout).ReadString('\n')
+	var hello helloMsg
+	if err := json.Unmarshal([]byte(line), &hello); err != nil {
+		return nil, errors.New("the background helper did not start; see " + logf.Name())
+	}
+	if hello.Err != "" {
+		return nil, errors.New(hello.Err)
+	}
+	child.Process.Release()
+	return &hello, nil
+}
+
+type helloMsg struct {
+	Status
+	Err string `json:"err"`
+}
+
 func cmdRequest(args []string) (string, error) {
 	fs := flag.NewFlagSet("request", flag.ContinueOnError)
 	envFile := fs.String("env-file", "", "")
@@ -180,77 +260,17 @@ func cmdRequest(args []string) (string, error) {
 		cfg.Dir = abs
 	}
 
-	rel := configuredRelay(*relayURL)
-	var warn string
-	switch *mode {
-	case "local":
-		cfg.Mode = "local"
-	case "relay":
-		cfg.Mode = "relay"
-	case "auto":
-		switch {
-		case rel != "":
-			cfg.Mode = "relay"
-		case graphicalSession() && !*away:
-			cfg.Mode = "local"
-		default:
-			// A link to 127.0.0.1 is no use to someone who is not at this
-			// machine, and choosing a relay for them is not ours to do.
-			fmt.Println("status: needs a relay")
-			fmt.Println("reason: the user is not at this machine (remote session, SSH or no display), so a link to 127.0.0.1 would not open for them, and no relay is configured")
-			fmt.Println("next: ask the user in chat which relay to use, then save their choice with: asksecret relay set URL")
-			fmt.Println("      and run the request again. If they are in fact at this machine, add --mode local instead.")
-			return "", exitError(4)
-		}
-	default:
-		return "", errors.New("--mode must be auto, local or relay")
-	}
-	if cfg.Mode == "relay" {
-		if rel == "" {
-			return "", errors.New("relay mode needs --relay, $ASKSECRET_RELAY or ~/.config/ask-for-secrets/relay")
-		}
-		var err error
-		if cfg.Relay, err = checkRelayURL(rel); err != nil {
-			return "", err
-		}
+	var err error
+	if cfg.Mode, cfg.Relay, err = chooseMode(*mode, *relayURL, *away); err != nil {
+		return "", err
 	}
 	cfg.Open = !*noOpen && !*away && graphicalSession()
-	host, _ := os.Hostname()
-	cwd, _ := os.Getwd()
-	cfg.From = fmt.Sprintf("asksecret on %s (%s)", host, filepath.Base(cwd))
+	cfg.From = describeSelf()
 
-	self, err := os.Executable()
+	hello, err := startDaemon(&cfg)
 	if err != nil {
 		return "", err
 	}
-	logf, err := os.OpenFile(filepath.Join(stateDir(), "daemon.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND|noFollow, 0o600)
-	if err != nil {
-		return "", err
-	}
-	defer logf.Close()
-	child := exec.Command(self, "_daemon")
-	detach(child)
-	child.Stderr = logf
-	stdin, _ := child.StdinPipe()
-	stdout, _ := child.StdoutPipe()
-	if err := child.Start(); err != nil {
-		return "", err
-	}
-	json.NewEncoder(stdin).Encode(cfg)
-	stdin.Close()
-
-	line, _ := bufio.NewReader(stdout).ReadString('\n')
-	var hello struct {
-		Status
-		Err string `json:"err"`
-	}
-	if err := json.Unmarshal([]byte(line), &hello); err != nil {
-		return "", errors.New("the background helper did not start; see " + logf.Name())
-	}
-	if hello.Err != "" {
-		return "", errors.New(hello.Err)
-	}
-	child.Process.Release()
 
 	fmt.Printf("request: %s\n", hello.ID)
 	fmt.Printf("url: %s\n", hello.URL)
@@ -260,9 +280,6 @@ func cmdRequest(args []string) (string, error) {
 	fmt.Printf("expires: %s\n", hello.Expires.Local().Format("15:04:05"))
 	if cfg.Open {
 		fmt.Println("browser: opened on this machine")
-	}
-	if warn != "" {
-		fmt.Println("warning: " + warn)
 	}
 	if hello.Warning != "" {
 		fmt.Println("warning: " + hello.Warning)

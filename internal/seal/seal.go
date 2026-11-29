@@ -133,6 +133,27 @@ func DeriveLink(secret string) (id string, metaKey []byte, err error) {
 	return base64.RawURLEncoding.EncodeToString(idBytes), metaKey, err
 }
 
+// A share link carries 128 random bits in its fragment. The share's id on the
+// relay and the key that seals its contents are both derived from them, so the
+// relay can find the message but not read it.
+
+// NewShare returns a fresh share secret (base64url, 22 characters).
+func NewShare() string { return RandomID(16) }
+
+// DeriveShare returns the share id and content key for a share secret.
+func DeriveShare(secret string) (id string, key []byte, err error) {
+	raw, err := base64.RawURLEncoding.DecodeString(secret)
+	if err != nil || len(raw) != 16 {
+		return "", nil, fmt.Errorf("invalid share secret")
+	}
+	idBytes, err := hkdf.Key(sha256.New, raw, nil, "ask-for-secrets/v3 share id", 16)
+	if err != nil {
+		return "", nil, err
+	}
+	key, err = hkdf.Key(sha256.New, raw, nil, "ask-for-secrets/v3 share key", 32)
+	return base64.RawURLEncoding.EncodeToString(idBytes), key, err
+}
+
 // SealMeta encrypts the request description with AES-256-GCM, bound to the
 // session id. Output is nonce || ciphertext. The plaintext (JSON) is padded
 // with spaces to a multiple of 256 bytes.

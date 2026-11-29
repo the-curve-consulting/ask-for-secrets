@@ -88,12 +88,20 @@ func daemon() {
 	if err := json.NewDecoder(os.Stdin).Decode(&cfg); err != nil {
 		die(err)
 	}
+	if cfg.Share != nil {
+		shareDaemon(&cfg, hello, die)
+	}
 	key, err := seal.Generate()
 	if err != nil {
 		die(err)
 	}
 	linkSecret, salt := seal.NewLink(key.Public())
 	id, metaKey, err := seal.DeriveLink(linkSecret)
+	// The id is typed back as a command argument, where a leading dash would read as a flag.
+	for err == nil && strings.HasPrefix(id, "-") {
+		linkSecret, salt = seal.NewLink(key.Public())
+		id, metaKey, err = seal.DeriveLink(linkSecret)
+	}
 	if err != nil {
 		die(err)
 	}

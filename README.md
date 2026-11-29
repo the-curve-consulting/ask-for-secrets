@@ -36,6 +36,18 @@ asksecret list --env-file .env                                            # name
 
 `asksecret --help` lists everything. `skills/ask-for-secrets/SKILL.md` is what Claude reads.
 
+### Giving a secret to a person
+
+The other direction works too. When Claude creates an account, it can make the password without seeing it and hand it over through a link that opens once:
+
+```bash
+asksecret generate NEW_USER_PASSWORD
+asksecret exec --name NEW_USER_PASSWORD -- sh -c 'create-user --name sam --password "$NEW_USER_PASSWORD"'
+asksecret share --note "Staging admin account" --forget NEW_USER_PASSWORD:"Initial password"
+```
+
+`share` seals the value under a key that exists only in the link, leaves the sealed copy on the relay (or on a helper on your own machine, with no relay) and prints the link. The recipient's page fetches nothing until they press a button; then the relay hands the sealed copy over and erases it in the same step. A second visitor is told the link was already opened, and `asksecret wait ID` tells the sender when it was; the relay keeps that record for seven days after the link expires. `asksecret cancel ID` withdraws a link that has not been opened, and says so if it was opened first. The page tells the recipient nothing about the sending machine beyond the note you write. Links wait 24 hours by default and at most seven days.
+
 ## How it works
 
 ```
@@ -79,6 +91,8 @@ asksecret list --env-file .env                                            # name
 | A web page you visit attacks the local helper | Host header check defeats DNS rebinding; a submission needs the 128-bit session id; the only thing an attacker could do with it is submit their own value. |
 | Another process running as you on the same machine | Out of scope. It can read your files anyway. |
 | Another user on a shared machine, in local mode | Can see the link in the process list while the browser opens and could submit their own value, which fails confirmation as above; cannot decrypt yours. After the helper exits its port is free and another local user could serve a fake page on it, so never reopen a finished link. Prefer relay mode or `--no-open` on multi-user hosts. |
+| Someone other than the recipient gets a share link (it appears in the AI transcript, and you may forward it) | Whoever opens it first reads the value: until then the link is as sensitive as the value itself. It opens once, so the intended recipient finds it already used and knows to have the value replaced, and the sender can see when it was opened. Nothing proves who opened it. Use it for values that can be replaced, such as an initial password that must be changed at first sign-in, and send the link over a channel only the recipient reads. |
+| The relay is restarted while a share is waiting | The share is lost, because the relay keeps everything in memory. The link then says it has expired, and `asksecret wait` says why. Share again. |
 | The AI prints the secret after it is stored | `asksecret exec` redacts exact values of six characters or more, their whitespace-trimmed form, and each line of a multi-line value. Encoded or otherwise transformed copies are not caught, so the skill also instructs Claude never to read or echo them. |
 
 ## Deploying the relay
@@ -97,15 +111,16 @@ One container, no state. See `Dockerfile`.
 | --- | --- | --- |
 | `PORT` / `ADDR` | `8080` | Listen port or full address. |
 | `TRUST_PROXY` | `1` in the image | Take the client IP for rate limiting from the last `X-Forwarded-For` hop. Set to `0` if exposed directly. Assumes exactly one proxy in front; with two, every client shares one bucket. |
-| `-per-ip-per-minute` | `30` | Session creations plus submissions per client IP. |
-| `-max-sessions` | `10000` | Concurrent open requests. |
-| `-max-per-ip` | `20` | Concurrent open requests per client IP (per /64 for IPv6). |
+| `-per-ip-per-minute` | `30` | Requests and shares created, plus submissions and share openings, per client IP. |
+| `-max-sessions` | `10000` | Requests and shares held at once. |
+| `-max-per-ip` | `20` | Requests and shares held at once per client IP (per /64 for IPv6). |
 
+| `-max-share-ttl` | `168h` | Longest a one-time share may wait to be opened. Lower it to limit how long anonymous data can sit on your relay. |
 | `-max-memory-mb` | `32` | Total size of ciphertext held at once. New requests and submissions get 503 beyond it. |
 
 Health check: `GET /healthz` returns `ok`. Resource needs are small: the ciphertext budget plus about 30 MB of memory, and a fraction of a CPU.
 
-A public relay is an anonymous mailbox: anyone can create a session and park up to 72 KiB of opaque data in it for up to 30 minutes, and anyone can make a link to your hostname. Responses are never rendered or executed by a browser, but think about that before you expose one to the internet. The proxy in front must append the client address to `X-Forwarded-For` (or add its own header line); a value that is not an address is ignored.
+A public relay is an anonymous mailbox: anyone can create a session and park up to 72 KiB of opaque data in it for up to 30 minutes, or leave a share of up to 64 KiB for up to seven days (shares may take at most half of the session slots and half of the memory budget, so they cannot crowd out requests), and anyone can make a link to your hostname. Responses are never rendered or executed by a browser, but think about that before you expose one to the internet. The proxy in front must append the client address to `X-Forwarded-For` (or add its own header line); a value that is not an address is ignored.
 
 Then point the CLI at it:
 

@@ -227,6 +227,108 @@
     return;
   }
 
+  // A one-time share: the link holds the key, the server holds the sealed
+  // value and gives it out once. Nothing is fetched until the button is
+  // pressed, so a link preview or a scanner does not use the link up.
+  async function view(raw) {
+    const stop = (msg) => {
+      $('view-ready').hidden = true;
+      $('view-error').textContent = msg;
+      $('view-error').hidden = false;
+    };
+    const opened = (when) => 'This link has already been opened' + (when ? ' (' + new Date(when * 1000).toLocaleString() + ')' : '') +
+      ', and it only works once. If that was not you, tell the person who sent it: someone else has seen the value and it should be replaced.';
+    const gone = 'This link has expired or was withdrawn. Ask the sender for a new one.';
+    document.title = 'A secret for you';
+    $('ask').hidden = true;
+    $('view').hidden = false;
+    try {
+      if (!globalThis.crypto || !crypto.subtle) throw new Error('This browser has no WebCrypto here (it needs HTTPS or localhost).');
+      if (!ID_RE.test(raw)) throw new Error('This link is not valid.');
+      const secret = b64urlDecode(raw);
+      const id = b64url(await hkdf(secret, 'ask-for-secrets/v3 share id', 16));
+      const key = await crypto.subtle.importKey('raw', await hkdf(secret, 'ask-for-secrets/v3 share key', 32), 'AES-GCM', false, ['decrypt']);
+      const res = await fetch('api/d/' + id);
+      if (res.status === 404) return stop(gone);
+      if (!res.ok) throw new Error('The server could not look this link up (' + res.status + ').');
+      const st = await res.json();
+      if (st.state !== 'waiting') return stop(opened(st.opened));
+      $('view-ready').hidden = false;
+      $('reveal').addEventListener('click', async () => {
+        $('reveal').disabled = true;
+        try {
+          const got = await fetch('api/d/' + id + '/open', { method: 'POST' });
+          if (got.status === 410) return stop(opened());
+          if (got.status === 404) return stop(gone);
+          if (got.status === 429) throw new Error('The server is busy. Nothing was used up; try again in a moment.');
+          if (!got.ok) return stop('The server answered with an error (' + got.status + '). Reload this page to see whether the link can still be opened.');
+          const blob = new Uint8Array(await got.arrayBuffer());
+          let msg;
+          try {
+            const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.slice(0, 12), additionalData: te.encode(id) }, key, blob.slice(12));
+            msg = JSON.parse(new TextDecoder().decode(plain));
+            if (msg.v !== 3 || !Array.isArray(msg.items) || !msg.items.length || msg.items.length > 20) throw new Error('bad');
+            for (const it of msg.items) if (typeof it.value !== 'string' || !NAME_RE.test(it.name)) throw new Error('bad');
+          } catch (_) {
+            history.replaceState(null, '', location.pathname);
+            return stop('What the server sent could not be decrypted with this link, and the link is now used up. Ask the sender for a new one.');
+          }
+          // Only now does the key leave the address bar and the history.
+          history.replaceState(null, '', location.pathname);
+          show(msg);
+        } catch (e) {
+          if (e instanceof TypeError) {
+            return stop('The connection failed while fetching it. Reload this page: if it then says the link was already opened, the value was lost on the way and the sender needs to share it again.');
+          }
+          $('reveal').disabled = false;
+          $('view-error').textContent = e.message;
+          $('view-error').hidden = false;
+        }
+      });
+    } catch (e) {
+      stop(e instanceof TypeError ? 'Could not reach the server. Check your connection and reload.'
+        : e instanceof SyntaxError || e.name === 'InvalidCharacterError' ? 'This link is not valid.' : e.message);
+    }
+  }
+
+  function show(msg) {
+    $('view-ready').hidden = true;
+    $('view-error').hidden = true;
+    if (msg.note) { $('view-note').textContent = 'Note from the sender: ' + clean(msg.note, 500); $('view-note').hidden = false; }
+    for (const it of msg.items) {
+      const wrap = document.createElement('div');
+      wrap.className = 'item';
+      const label = document.createElement('label');
+      label.textContent = it.label ? clean(it.label, 120) : it.name;
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = it.name;
+      const value = document.createElement('pre');
+      value.className = 'value';
+      value.textContent = it.value;
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.textContent = 'Copy';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(it.value);
+          copy.textContent = 'Copied';
+        } catch (_) {
+          getSelection().selectAllChildren(value);
+          copy.textContent = 'Selected: press Ctrl+C or Cmd+C';
+        }
+      });
+      wrap.append(label, name, value, copy);
+      $('items').append(wrap);
+    }
+    $('view-shown').hidden = false;
+  }
+
+  if (location.hash.startsWith('#view.')) {
+    view(location.hash.slice(6));
+    return;
+  }
+
   // Browsers only let a page close a tab that has no earlier history, so say so if it stays open.
   $('close').addEventListener('click', () => {
     window.close();

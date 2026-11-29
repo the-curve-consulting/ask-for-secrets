@@ -41,6 +41,25 @@
   </p>
 </main>
 
+<main id="view" hidden>
+  <h1>A secret <em>for you</em></h1>
+  <p class="lede">Someone has sent you something private, such as a password, through this page.</p>
+  <div id="view-ready" class="card" hidden>
+    <p>It can be shown <strong>once</strong>. When you press the button it is fetched, decrypted in this browser and erased from the server, so the link will not work again. Be ready to save it, for example in a password manager.</p>
+    <button id="reveal" type="button">Show it once</button>
+  </div>
+  <div id="view-shown" hidden>
+    <p id="view-note" class="note" hidden></p>
+    <div id="items" class="card"></div>
+    <p class="ok shown">Erased from the server. It cannot be shown again: save it before you close this tab.</p>
+  </div>
+  <p id="view-error" class="err" hidden></p>
+  <p class="muted fine">
+    Decrypted in this browser with a key that exists only in the link.
+    The server held it encrypted and never received the key.
+  </p>
+</main>
+
 <main id="home" hidden>
   <h1>Give Claude a secret, <em>not in the chat</em></h1>
   <p class="lede">
@@ -78,11 +97,19 @@
     </li>
   </ol>
 
+  <h2>The other direction</h2>
+  <p>
+    Claude can also hand a secret to a person, for example the first password of an account it has just
+    created. It runs <code>asksecret share</code>, which encrypts the value under a key that exists only in
+    a link. The link opens once: the server erases its copy as it hands it over, so a second visitor is told
+    it has gone, and the sender can see that it was opened.
+  </p>
+
   <h2>What this server can see</h2>
   <ul class="facts">
     <li>Encrypted data only: the description of each request and the answer to it, both unreadable without a key it never receives.</li>
     <li>The key is in the part of the link after <code>#</code>, which browsers do not send to any server.</li>
-    <li>The relay software keeps that data in memory for at most 30 minutes, deletes it when it is collected, writes nothing to disk and keeps no access log. Whoever runs this server could put a proxy in front of it that does log addresses and paths.</li>
+    <li>The relay software keeps that data in memory, deletes it when it is collected, writes nothing to disk and keeps no access log. A request lasts at most 30 minutes; something shared the other way waits until it is opened, for at most seven days. Whoever runs this server could put a proxy in front of it that does log addresses and paths.</li>
     <li>Before it issues a link, the CLI downloads this page's scripts and warns if they differ from the copy it was built with.</li>
   </ul>
 

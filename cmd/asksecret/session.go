@@ -13,7 +13,7 @@ import (
 // Status is the daemon's on-disk progress record. It never holds a secret.
 type Status struct {
 	ID       string    `json:"id"`
-	State    string    `json:"state"` // waiting | confirm | done | expired | failed | cancelled
+	State    string    `json:"state"` // waiting | confirm | done | opened | lost | expired | failed | cancelled
 	URL      string    `json:"url"`
 	Mode     string    `json:"mode"`
 	Names    []string  `json:"names"`
@@ -23,6 +23,12 @@ type Status struct {
 	Error    string    `json:"error,omitempty"`
 	Warning  string    `json:"warning,omitempty"`
 	PID      int       `json:"pid"`
+	// For a one-time share (Kind "share"). The token can only withdraw the
+	// share; it cannot read it. The link itself is never written here.
+	Kind   string    `json:"kind,omitempty"`
+	Relay  string    `json:"relay,omitempty"`
+	Token  string    `json:"token,omitempty"`
+	Opened time.Time `json:"opened,omitzero"`
 }
 
 var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)

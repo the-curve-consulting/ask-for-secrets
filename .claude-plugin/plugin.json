@@ -2,7 +2,7 @@
   "name": "ask-for-secrets",
   "displayName": "Ask for secrets",
   "description": "Get API keys, tokens and passwords from the user through an end-to-end encrypted form, so the value never enters the conversation.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "keywords": [
     "secrets",

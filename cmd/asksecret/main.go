@@ -17,6 +17,8 @@ const usage = `asksecret - ask a human for secrets without them passing through 
   asksecret cancel ID                          abandon a request
   asksecret exec [flags] -- CMD ARGS...        run CMD with secrets as env vars, output redacted
   asksecret list [--dir D] [--env-file F]      show stored names (never values)
+  asksecret generate [flags] NAME ...          store a new random password without showing it
+  asksecret share [flags] NAME[:label] ...     give stored values to a person through a link that opens once
   asksecret relay [show | set URL | unset]     show or change the saved relay address
   asksecret set --env-file F NAME=VALUE ...    set non-secret lines in a dotenv file without displaying it
 
@@ -30,6 +32,20 @@ request/ask flags:
   --relay URL       relay base URL (or $ASKSECRET_RELAY, or ~/.config/ask-for-secrets/relay)
   --no-open         do not try to open the link in a browser on this machine
   --away            the user is not at this machine: never serve the form locally or open a browser here
+
+generate flags:
+  --env-file PATH / --dir DIR   where to store it (as for request)
+  --length 24       characters (8 to 128); letters and digits that are hard to confuse
+  --symbols         also use punctuation
+  --force           replace a value that is already stored
+
+share flags:
+  --env-file PATH / --dir DIR   where the values are stored
+  --note TEXT       shown to the recipient, e.g. what the password is for
+  --expires 24h     how long the link waits to be opened (relay: up to 168h; local: up to 1h, default 10m)
+  --forget          remove the local copy once the link exists
+  --mode, --relay, --away   as for request (a share link is never opened in a browser from here)
+  wait ID reports whether it was opened; cancel ID withdraws it
 
 exec flags:
   --env-file PATH   load every variable from this dotenv file (repeatable)
@@ -68,6 +84,10 @@ func main() {
 		err = cmdRelay(args)
 	case "set":
 		err = cmdSet(args)
+	case "generate":
+		err = cmdGenerate(args)
+	case "share":
+		err = cmdShare(args)
 	case "_daemon":
 		daemon()
 	case "version", "--version":

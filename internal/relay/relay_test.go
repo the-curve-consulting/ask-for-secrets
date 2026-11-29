@@ -258,3 +258,108 @@ func TestForwardedForAndByteBudget(t *testing.T) {
 		t.Fatal("bytes not released when a session is dropped")
 	}
 }
+
+func TestShareOpensOnce(t *testing.T) {
+	ts := httptest.NewServer(New(Options{}))
+	defer ts.Close()
+	c := tc{t, ts.URL}
+	id, token := seal.RandomID(16), seal.RandomID(32)
+	h := sha256.Sum256([]byte(token))
+	post := func(id string, ttl int) int {
+		body, _ := json.Marshal(map[string]any{"id": id, "auth": base64.RawURLEncoding.EncodeToString(h[:]), "ttl": ttl,
+			"blob": base64.RawURLEncoding.EncodeToString([]byte("sealed"))})
+		code, _ := c.do("POST", "/api/d", "", body)
+		return code
+	}
+	if code := post(id, int(MaxShareTTL.Seconds())+1); code != 422 {
+		t.Fatalf("over-long share = %d", code)
+	}
+	if code := post(id, 3600); code != 201 {
+		t.Fatalf("create = %d", code)
+	}
+	// The request endpoints must not see a share, or /meta would hand it out unopened.
+	for _, p := range []string{"/meta", "/status"} {
+		if code, _ := c.do("GET", "/api/s/"+id+p, "", nil); code != 404 {
+			t.Fatalf("request endpoint %s on a share = %d", p, code)
+		}
+	}
+	if code, _ := c.do("DELETE", "/api/s/"+id, token, nil); code != 404 {
+		t.Fatalf("request cancel on a share = %d", code)
+	}
+	if code, b := c.do("GET", "/api/d/"+id, "", nil); code != 200 || !strings.Contains(string(b), `"waiting"`) {
+		t.Fatalf("status = %d %s", code, b)
+	}
+	if code, b := c.do("POST", "/api/d/"+id+"/open", "", nil); code != 200 || string(b) != "sealed" {
+		t.Fatalf("open = %d %q", code, b)
+	}
+	if code, b := c.do("POST", "/api/d/"+id+"/open", "", nil); code != 410 || strings.Contains(string(b), "sealed") {
+		t.Fatalf("second open = %d %q", code, b)
+	}
+	if code, b := c.do("GET", "/api/d/"+id, "", nil); code != 200 || !strings.Contains(string(b), `"opened"`) {
+		t.Fatalf("status after open = %d %s", code, b)
+	}
+	// An opened share cannot be withdrawn: its creator must hear that it was read.
+	if code, _ := c.do("DELETE", "/api/d/"+id, token, nil); code != 409 {
+		t.Fatalf("cancel after open = %d", code)
+	}
+	if code, b := c.do("GET", "/api/d/"+id, "", nil); code != 200 || !strings.Contains(string(b), `"opened"`) {
+		t.Fatalf("status after refused cancel = %d %s", code, b)
+	}
+	if code := post(id, 60); code != 409 {
+		t.Fatalf("re-creating an opened share = %d", code)
+	}
+
+	// Withdrawing needs the creator's token, and then the share is gone.
+	id2 := seal.RandomID(16)
+	post(id2, 60)
+	if code, _ := c.do("DELETE", "/api/d/"+id2, "wrong", nil); code != 404 {
+		t.Fatalf("cancel with wrong token = %d", code)
+	}
+	if code, _ := c.do("DELETE", "/api/d/"+id2, token, nil); code != 204 {
+		t.Fatalf("cancel = %d", code)
+	}
+	if code, _ := c.do("POST", "/api/d/"+id2+"/open", "", nil); code != 404 {
+		t.Fatalf("open after cancel = %d", code)
+	}
+}
+
+func TestSharesLeaveRoomForRequests(t *testing.T) {
+	srv := New(Options{MaxSessions: 4, MaxPerIP: 3, MaxShareTTL: time.Hour})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	c := tc{t, ts.URL}
+	token := seal.RandomID(32)
+	h := sha256.Sum256([]byte(token))
+	post := func(id string, ttl int) int {
+		body, _ := json.Marshal(map[string]any{"id": id, "auth": base64.RawURLEncoding.EncodeToString(h[:]), "ttl": ttl,
+			"blob": base64.RawURLEncoding.EncodeToString([]byte("sealed"))})
+		code, _ := c.do("POST", "/api/d", "", body)
+		return code
+	}
+	if code := post(seal.RandomID(16), 7200); code != 422 {
+		t.Fatalf("share longer than this relay allows = %d", code)
+	}
+	a, b := seal.RandomID(16), seal.RandomID(16)
+	if post(a, 60) != 201 || post(b, 60) != 201 {
+		t.Fatal("two shares should fit")
+	}
+	if code := post(seal.RandomID(16), 60); code != 503 {
+		t.Fatalf("share beyond half the slots = %d", code)
+	}
+	// Opening frees the slot and the per-client count; only a tombstone stays.
+	for _, id := range []string{a, b} {
+		if code, _ := c.do("POST", "/api/d/"+id+"/open", "", nil); code != 200 {
+			t.Fatalf("open = %d", code)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if code := c.create(seal.RandomID(16), token); code != 201 {
+			t.Fatalf("request %d after opened shares = %d", i, code)
+		}
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if srv.shares != 0 || srv.shareBytes != 0 || srv.used != 0 || len(srv.tombs) != 2 {
+		t.Fatalf("accounting: shares=%d shareBytes=%d used=%d tombs=%d", srv.shares, srv.shareBytes, srv.used, len(srv.tombs))
+	}
+}
